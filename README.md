@@ -445,3 +445,7 @@ MIT License — see [LICENSE](https://github.com/atilaahmettaner/tradingmcp/blob
 ---
 
 *Disclaimer: This tool is for educational and research purposes only. It does not constitute financial advice. Always do your own research before making investment decisions.*
+
+## Contributors
+
+TradingMCP is maintained by Ahmet Taner Atila. The contributors whose work was merged through pull requests, and what each of them added, are listed in [AUTHORS.md](https://github.com/atilaahmettaner/tradingmcp/blob/main/AUTHORS.md).
