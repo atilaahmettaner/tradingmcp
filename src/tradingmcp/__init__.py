@@ -1,0 +1,1 @@
+"""TradingMCP server package."""

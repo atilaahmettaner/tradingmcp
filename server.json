@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.atilaahmettaner/tradingmcp",
+  "title": "TradingMCP",
+  "description": "Market analysis for AI assistants: quotes, backtests, options, news sentiment, in-chat charts.",
+  "repository": {
+    "url": "https://github.com/atilaahmettaner/tradingmcp",
+    "source": "github"
+  },
+  "version": "1.0.0",
+  "websiteUrl": "https://tradingmcp.ai",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.tradingmcp.ai/mcp"
+    },
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.cryptosieve.com/mcp",
+      "headers": [
+        {
+          "name": "X-API-Key",
+          "description": "Your TradingMCP API key, from your setup page at tradingmcp.ai. Tool calls need it; the handshake and tool list do not.",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

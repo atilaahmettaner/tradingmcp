@@ -1,0 +1,34 @@
+{
+  "name": "tradingmcp",
+  "version": "1.0.0",
+  "description": "TradingMCP server for market prices, backtesting, options, smart-money analysis and news sentiment.",
+  "author": {
+    "name": "TradingMCP contributors"
+  },
+  "homepage": "https://github.com/atilaahmettaner/tradingmcp",
+  "repository": "https://github.com/atilaahmettaner/tradingmcp",
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "market-data",
+    "backtesting"
+  ],
+  "mcpServers": "./.codex-mcp.json",
+  "interface": {
+    "displayName": "TradingMCP",
+    "shortDescription": "Market data and backtesting MCP tools",
+    "longDescription": "TradingMCP server for market prices, backtesting, options, smart-money analysis and news sentiment.",
+    "developerName": "TradingMCP contributors",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive"
+    ],
+    "websiteURL": "https://github.com/atilaahmettaner/tradingmcp",
+    "defaultPrompt": [
+      "Show me the available TradingMCP tools",
+      "What did the market do today?",
+      "Backtest an RSI strategy on BTC-USD"
+    ],
+    "brandColor": "#1D1E1B"
+  }
+}

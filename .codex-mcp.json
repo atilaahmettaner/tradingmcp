@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "tradingmcp": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/atilaahmettaner/tradingmcp",
+        "tradingmcp"
+      ]
+    }
+  }
+}
