@@ -39,6 +39,9 @@ import urllib.request
 import urllib.error
 from typing import Optional, List, Dict, Any
 
+from tradingmcp.core.services import proxy_manager
+from tradingmcp.core.utils import http_cache
+
 _TIMEOUT = 12
 _UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -54,18 +57,28 @@ _BASE = "https://query2.finance.yahoo.com/v7/finance/options"
 # The lock matters: tools run on worker threads, and Yahoo's crumb is bound to
 # the cookie jar it was issued against. Two interleaved handshakes could pair
 # one session's crumb with the other's cookies → persistent 401s.
-_SESSION_CACHE: dict = {"crumb": None, "opener": None, "ts": 0.0}
+#
+# Two independent sessions: "direct" and "proxy". A proxy session keeps ONE
+# proxy for its whole life (cookie-drop, crumb and every call), so the crumb is
+# always used from the exit IP that obtained it. Which one a request uses
+# first follows PROXY_MODE (see proxy_manager); an HTTP 429 — on the crumb
+# handshake or on the data call — is retried once on a proxy session.
 _SESSION_TTL = 1500
 _SESSION_LOCK = threading.Lock()
+_SESSIONS: Dict[str, dict] = {}
 
 
-def _new_session_opener() -> urllib.request.OpenerDirector:
+def _new_session_opener(proxy_url: Optional[str] = None) -> urllib.request.OpenerDirector:
     """Build a cookie-aware urllib opener with a browser-like User-Agent.
 
     Yahoo's anti-bot blocks plain `python-urllib/x.y` so we present as Chrome.
+    With ``proxy_url`` every request of this opener goes through that proxy.
     """
     cj = http.cookiejar.CookieJar()
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+    handlers: list = [urllib.request.HTTPCookieProcessor(cj)]
+    if proxy_url:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    opener = urllib.request.build_opener(*handlers)
     opener.addheaders = [
         ("User-Agent", _UA),
         ("Accept", "application/json, text/plain, */*"),
@@ -74,8 +87,16 @@ def _new_session_opener() -> urllib.request.OpenerDirector:
     return opener
 
 
-def _get_session() -> tuple:
-    """Return a (crumb, opener_with_cookies) pair, cached for 25 minutes.
+def _invalidate(kind: str) -> None:
+    with _SESSION_LOCK:
+        _SESSIONS.pop(kind, None)
+
+
+def _get_session(kind: str = "direct") -> tuple:
+    """Return a (crumb, opener_with_cookies) pair for ``kind``, cached 25 minutes.
+
+    ``kind`` is "direct" or "proxy". A proxy session with no proxy available
+    (e.g. an empty Webshare list) falls back to a direct opener.
 
     1. Hit fc.yahoo.com so Yahoo drops session cookies (status irrelevant).
     2. Ask query2/v1/test/getcrumb for the per-session crumb token.
@@ -83,10 +104,12 @@ def _get_session() -> tuple:
     """
     with _SESSION_LOCK:
         now = time.time()
-        if _SESSION_CACHE["crumb"] and (now - _SESSION_CACHE["ts"]) < _SESSION_TTL:
-            return _SESSION_CACHE["crumb"], _SESSION_CACHE["opener"]
+        cached = _SESSIONS.get(kind)
+        if cached and (now - cached["ts"]) < _SESSION_TTL:
+            return cached["crumb"], cached["opener"]
 
-        opener = _new_session_opener()
+        proxy_url = proxy_manager.get_proxy_url() if kind == "proxy" else None
+        opener = _new_session_opener(proxy_url)
         # Cookie-drop step. Any HTTP status here is fine — we only need Set-Cookie.
         try:
             opener.open("https://fc.yahoo.com/", timeout=_TIMEOUT)
@@ -104,19 +127,16 @@ def _get_session() -> tuple:
         if not crumb or len(crumb) > 100:
             raise ValueError(f"unexpected crumb response: {crumb[:80]!r}")
 
-        _SESSION_CACHE.update(crumb=crumb, opener=opener, ts=now)
+        _SESSIONS[kind] = {"crumb": crumb, "opener": opener, "ts": now}
         return crumb, opener
 
 
-def _fetch(url: str) -> dict:
-    """GET JSON from Yahoo using a crumb+cookie session.
-
-    Adds `?crumb=...` (or `&crumb=...`) to the URL automatically. On 401 (crumb
-    rotated server-side), invalidates the cache and retries once.
-    """
+def _fetch_with_session(url: str, kind: str) -> dict:
+    """One GET on a ``kind`` session; on 401/403 (crumb rotated server-side)
+    re-handshake that session and retry once."""
 
     def _go() -> dict:
-        crumb, opener = _get_session()
+        crumb, opener = _get_session(kind)
         sep = "&" if "?" in url else "?"
         full = f"{url}{sep}crumb={urllib.parse.quote(crumb)}"
         with opener.open(full, timeout=_TIMEOUT) as resp:
@@ -126,11 +146,37 @@ def _fetch(url: str) -> dict:
         return _go()
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
-            # Session likely expired mid-flight. Invalidate and retry once.
-            with _SESSION_LOCK:
-                _SESSION_CACHE.update(crumb=None, opener=None, ts=0.0)
+            _invalidate(kind)
             return _go()
         raise
+
+
+def _fetch(url: str) -> dict:
+    """GET JSON from Yahoo using a crumb+cookie session.
+
+    Adds `?crumb=...` (or `&crumb=...`) to the URL automatically. Successful
+    responses are cached briefly (YAHOO_OPTIONS_CACHE_SECONDS, default 60):
+    get_unusual_options_activity fetches every expiry, and a chain plus its
+    unusual-activity scan would otherwise repeat the same calls.
+    """
+    cached = http_cache.get("options", url)
+    if cached is not None:
+        return cached
+
+    proxied = proxy_manager.is_proxy_configured()
+    first = "proxy" if proxied and proxy_manager.proxy_mode() == "always" else "direct"
+    try:
+        data = _fetch_with_session(url, first)
+    except urllib.error.HTTPError as e:
+        if e.code != 429 or not proxied:
+            raise
+        e.close()
+        if first == "proxy":
+            _invalidate("proxy")  # this proxy is rate limited: pick another
+        data = _fetch_with_session(url, "proxy")
+
+    http_cache.put("options", url, data)
+    return data
 
 
 def _fmt_expiry(ts: Optional[int]) -> Optional[str]:
