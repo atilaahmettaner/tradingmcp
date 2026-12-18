@@ -21,6 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Optional
 
+from tradingmcp.core.utils import http_cache
 from tradingmcp.core.services.indicators_calc import (
     calc_rsi, calc_bollinger, calc_macd, calc_ema, calc_sma, calc_atr,
     calc_supertrend, calc_donchian,
@@ -63,12 +64,15 @@ def _fetch_ohlcv(symbol: str, period: str, interval: str = "1d") -> list[dict]:
     url = f"{_YF_BASE}/{symbol}?interval={interval}&range={period}&includeAdjustedClose=true"
     req = urllib.request.Request(url, headers={"User-Agent": _UA})
 
-    data = None
-    try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except Exception:
-        pass
+    data = http_cache.get("history", url)
+    fetched = data is None
+
+    if data is None:
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            pass
 
     if data is None:
         try:
@@ -85,6 +89,8 @@ def _fetch_ohlcv(symbol: str, period: str, interval: str = "1d") -> list[dict]:
 
     result     = data["chart"]["result"][0]
     timestamps = result["timestamp"]
+    if fetched:
+        http_cache.put("history", url, data)
     q          = result["indicators"]["quote"][0]
     date_fmt   = "%Y-%m-%d %H:%M" if interval == "1h" else "%Y-%m-%d"
 

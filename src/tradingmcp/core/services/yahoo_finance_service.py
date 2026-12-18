@@ -28,6 +28,7 @@ from typing import Optional
 
 import httpx
 
+from tradingmcp.core.utils import http_cache
 from tradingmcp.core.services.proxy_manager import (
     aget_with_rate_limit_fallback,
     get_httpx_proxy,
@@ -158,9 +159,15 @@ def _format_quote(symbol: str, chart_result: dict) -> dict:
 
 def _fetch_quote(symbol: str) -> dict:
     """Fetch raw Yahoo Finance chart result for a symbol (meta + indicators)."""
-    req = urllib.request.Request(_quote_url(symbol), headers={"User-Agent": _UA})
-    with open_with_rate_limit_fallback(req, _TIMEOUT, _UA) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    url = _quote_url(symbol)
+    data = http_cache.get("quote", url)
+    if data is None:
+        req = urllib.request.Request(url, headers={"User-Agent": _UA})
+        with open_with_rate_limit_fallback(req, _TIMEOUT, _UA) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        result = data["chart"]["result"][0]  # validate before caching
+        http_cache.put("quote", url, data)
+        return result
     return data["chart"]["result"][0]
 
 
@@ -207,12 +214,18 @@ def get_market_snapshot() -> dict:
 
 
 async def _afetch_quote(client: httpx.AsyncClient, symbol: str) -> dict:
+    url = _quote_url(symbol)
+    data = http_cache.get("quote", url)
+    if data is not None:
+        return data["chart"]["result"][0]
     resp = await aget_with_rate_limit_fallback(
-        client, _quote_url(symbol), headers={"User-Agent": _UA}, timeout=_TIMEOUT,
+        client, url, headers={"User-Agent": _UA}, timeout=_TIMEOUT,
     )
     resp.raise_for_status()
     data = resp.json()
-    return data["chart"]["result"][0]
+    result = data["chart"]["result"][0]  # validate before caching
+    http_cache.put("quote", url, data)
+    return result
 
 
 async def get_price_async(symbol: str) -> dict:

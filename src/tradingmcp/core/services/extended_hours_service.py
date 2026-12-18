@@ -31,6 +31,7 @@ from typing import Optional
 
 import httpx
 
+from tradingmcp.core.utils import http_cache
 from tradingmcp.core.services.proxy_manager import (
     aget_with_rate_limit_fallback,
     get_httpx_proxy,
@@ -149,15 +150,18 @@ def get_extended_hours_price(symbol: str) -> dict:
         Dict with `pre_market`, `regular`, `post_market` blocks plus computed
         percentage changes. On upstream failure, returns `{symbol, error}`.
     """
-    req = urllib.request.Request(
-        _quote_url(symbol),
-        headers={"User-Agent": _UA, "Accept": "application/json"},
-    )
-    try:
-        with open_with_rate_limit_fallback(req, _TIMEOUT, _UA) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.URLError, json.JSONDecodeError) as e:
-        return {"symbol": symbol.upper(), "error": f"{type(e).__name__}: {e}"}
+    url = _quote_url(symbol)
+    data = http_cache.get("quote", url)
+    if data is None:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": _UA, "Accept": "application/json"},
+        )
+        try:
+            with open_with_rate_limit_fallback(req, _TIMEOUT, _UA) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, json.JSONDecodeError) as e:
+            return {"symbol": symbol.upper(), "error": f"{type(e).__name__}: {e}"}
+        http_cache.put("quote", url, data)
 
     return _shape_extended_hours(symbol, data)
 
@@ -167,6 +171,10 @@ async def get_extended_hours_price_async(symbol: str) -> dict:
 
     Same return shape, including the error envelope on failure.
     """
+    url = _quote_url(symbol)
+    data = http_cache.get("quote", url)
+    if data is not None:
+        return _shape_extended_hours(symbol, data)
     proxy = get_httpx_proxy()
     try:
         async with httpx.AsyncClient(
@@ -175,12 +183,13 @@ async def get_extended_hours_price_async(symbol: str) -> dict:
             proxy=proxy,
         ) as client:
             resp = await aget_with_rate_limit_fallback(
-                client, _quote_url(symbol),
+                client, url,
                 headers={"User-Agent": _UA, "Accept": "application/json"},
                 timeout=_TIMEOUT,
             )
             resp.raise_for_status()
             data = resp.json()
+        http_cache.put("quote", url, data)
     except Exception as e:
         return {"symbol": symbol.upper(), "error": f"{type(e).__name__}: {e}"}
 
