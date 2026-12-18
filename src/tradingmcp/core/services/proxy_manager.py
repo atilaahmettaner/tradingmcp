@@ -12,6 +12,16 @@ Setup:
 
 Or create a .env file (see .env.example) — never commit .env to git.
 
+Proxy-list mode (Webshare free / datacenter plans):
+    export WEBSHARE_API_KEY=your_api_key   # proxy.webshare.io → API keys
+
+    When WEBSHARE_API_KEY is set it takes precedence over the rotating
+    residential settings above. The proxy list (address, port, username,
+    password) is downloaded from the Webshare API and refreshed every
+    PROXY_LIST_REFRESH_SECONDS (default 1800). Free-plan proxies are replaced
+    by Webshare over time, so the list is never hardcoded. Each request uses a
+    random proxy that Webshare currently marks as valid.
+
 Usage:
     from tradingmcp.core.services.proxy_manager import get_proxy, build_opener_with_proxy
 
@@ -20,8 +30,12 @@ Usage:
 """
 from __future__ import annotations
 
+import json
 import os
 import random
+import sys
+import threading
+import time
 import urllib.parse
 import urllib.request
 from typing import Optional
@@ -61,20 +75,137 @@ def _cfg() -> dict:
         "enabled": os.environ.get("PROXY_ENABLED", "true").lower() == "true",
         "min":     _env_int("PROXY_SESSION_MIN", 1),
         "max":     _env_int("PROXY_SESSION_MAX", 250),
+        "api_key": os.environ.get("WEBSHARE_API_KEY", "").strip(),
+        "list_ttl": max(60, _env_int("PROXY_LIST_REFRESH_SECONDS", 1800)),
     }
+
+
+# ─── Webshare proxy-list mode ─────────────────────────────────────────────────
+
+_WEBSHARE_LIST_URL = (
+    "https://proxy.webshare.io/api/v2/proxy/list/?mode=direct&page=1&page_size=100"
+)
+_LIST_FETCH_TIMEOUT = 10
+# After a failed list download, wait this long before trying again so an API
+# outage does not turn every proxied request into another API call.
+_LIST_RETRY_SECONDS = 60
+
+
+class _ProxyPool:
+    """Thread-safe cache of the Webshare proxy list.
+
+    The first call downloads the list synchronously; later refreshes run in a
+    background thread so a request never waits on the Webshare API while a
+    (possibly stale) list is available. If a refresh fails the old list keeps
+    serving until the next attempt.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._urls: list[str] = []
+        self._fetched_at = 0.0      # last successful download (monotonic)
+        self._attempted_at = 0.0    # last attempt, successful or not
+        self._refreshing = False
+
+    def reset(self) -> None:
+        with self._lock:
+            self._urls = []
+            self._fetched_at = self._attempted_at = 0.0
+            self._refreshing = False
+
+    @staticmethod
+    def _download(api_key: str) -> list[str]:
+        urls: list[str] = []
+        next_url: Optional[str] = _WEBSHARE_LIST_URL
+        while next_url:
+            req = urllib.request.Request(
+                next_url,
+                headers={"Authorization": f"Token {api_key}",
+                         "User-Agent": "tradingmcp/1.0.0"},
+            )
+            # Plain opener: the list must never be fetched through a proxy.
+            with urllib.request.build_opener().open(req, timeout=_LIST_FETCH_TIMEOUT) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            for p in data.get("results", []):
+                if not p.get("valid", True):
+                    continue
+                addr, port = p.get("proxy_address"), p.get("port")
+                if not addr or not port:
+                    continue
+                user = urllib.parse.quote(str(p.get("username", "")), safe="")
+                pwd = urllib.parse.quote(str(p.get("password", "")), safe="")
+                urls.append(f"http://{user}:{pwd}@{addr}:{port}")
+            next_url = data.get("next")
+        return urls
+
+    def _refresh(self, api_key: str) -> None:
+        try:
+            urls = self._download(api_key)
+            with self._lock:
+                if urls:
+                    self._urls = urls
+                    self._fetched_at = time.monotonic()
+            print(f"[tradingmcp] webshare: loaded {len(urls)} valid proxies",
+                  file=sys.stderr, flush=True)
+        except Exception as e:  # keep serving the old list
+            print(f"[tradingmcp] webshare: proxy list refresh failed: "
+                  f"{type(e).__name__}", file=sys.stderr, flush=True)
+        finally:
+            with self._lock:
+                self._refreshing = False
+
+    def get(self, api_key: str, ttl: int) -> Optional[str]:
+        now = time.monotonic()
+        with self._lock:
+            have_list = bool(self._urls)
+            stale = (now - self._fetched_at) >= ttl
+            may_try = (now - self._attempted_at) >= _LIST_RETRY_SECONDS or not self._attempted_at
+            start = stale and may_try and not self._refreshing
+            if start:
+                self._refreshing = True
+                self._attempted_at = now
+        if start:
+            if have_list:
+                threading.Thread(target=self._refresh, args=(api_key,),
+                                 name="webshare-refresh", daemon=True).start()
+            else:
+                self._refresh(api_key)
+        with self._lock:
+            return random.choice(self._urls) if self._urls else None
+
+    def size(self) -> int:
+        with self._lock:
+            return len(self._urls)
+
+
+_POOL = _ProxyPool()
+
+
+def _list_mode(c: dict) -> bool:
+    return c["enabled"] and bool(c["api_key"])
 
 
 def is_proxy_configured() -> bool:
     """Returns True only if all required env vars are set."""
     c = _cfg()
+    if _list_mode(c):
+        return True
     return c["enabled"] and bool(c["prefix"]) and bool(c["password"])
 
 
 def get_proxy_url() -> Optional[str]:
-    """Build a rotating proxy URL with a random sticky session. Returns None if not configured."""
+    """Return a proxy URL for one request, or None if no proxy is available.
+
+    List mode: a random valid proxy from the Webshare list (None while the
+    list is empty, e.g. the API was unreachable on the first try — callers then
+    connect directly). Residential mode: the rotating gateway with a random
+    sticky session.
+    """
     if not is_proxy_configured():
         return None
     c = _cfg()
+    if _list_mode(c):
+        return _POOL.get(c["api_key"], c["list_ttl"])
     session_id = random.randint(c["min"], c["max"])
     # URL-encode credentials: a password containing @ : / or # would
     # otherwise produce a proxy URL that parses to the wrong host/auth.
@@ -111,21 +242,15 @@ def build_opener_with_proxy(
     opener = urllib.request.build_opener()
     opener.addheaders = [("User-Agent", user_agent)]
 
-    if not is_proxy_configured():
+    proxy_url = get_proxy_url()
+    if not proxy_url:
         return opener
 
-    proxy_url = get_proxy_url()
-    c = _cfg()
-    # Extract username from the full url for auth handler (unquote — the URL
-    # form is percent-encoded; the password manager wants the raw value).
-    username = urllib.parse.unquote(proxy_url.split("//")[1].split(":")[0])
-
+    # urllib's ProxyHandler sends Proxy-Authorization from the credentials
+    # embedded in the proxy URL (it unquotes them), so no separate auth
+    # handler is needed — and list-mode proxies each have their own host.
     proxy_handler = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
-    pwd_mgr = urllib.request.HTTPPasswordMgrWithDefaultRealm()
-    pwd_mgr.add_password(None, f"http://{c['host']}:{c['port']}", username, c["password"])
-    auth_handler = urllib.request.ProxyBasicAuthHandler(pwd_mgr)
-
-    opener = urllib.request.build_opener(proxy_handler, auth_handler)
+    opener = urllib.request.build_opener(proxy_handler)
     opener.addheaders = [("User-Agent", user_agent)]
     return opener
 
@@ -142,13 +267,16 @@ def check_proxy() -> dict:
 
     if not is_proxy_configured():
         status["error"] = (
-            "Proxy not configured. Set PROXY_HOST, PROXY_USERNAME_PREFIX, "
-            "PROXY_PASSWORD in your environment or .env file."
+            "Proxy not configured. Set WEBSHARE_API_KEY (proxy-list mode) or "
+            "PROXY_HOST, PROXY_USERNAME_PREFIX, PROXY_PASSWORD in your "
+            "environment or .env file."
         )
         return status
 
     try:
         proxy_url = get_proxy_url()
+        if not proxy_url:
+            raise RuntimeError("no proxy available (Webshare proxy list is empty)")
         handler = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
         opener  = urllib.request.build_opener(handler)
         opener.addheaders = [("User-Agent", "tradingmcp/1.0.0")]
