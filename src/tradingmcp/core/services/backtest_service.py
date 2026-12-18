@@ -72,8 +72,12 @@ def _fetch_ohlcv(symbol: str, period: str, interval: str = "1d") -> list[dict]:
 
     if data is None:
         try:
-            from tradingmcp.core.services.proxy_manager import build_opener_with_proxy
-            opener = build_opener_with_proxy(_UA)
+            # Direct already failed: retry through a proxy regardless of
+            # PROXY_MODE (in "always" mode this is what the first try would
+            # have used anyway).
+            from tradingmcp.core.services.proxy_manager import build_proxy_opener
+            opener = build_proxy_opener(_UA) or urllib.request.build_opener()
+            opener.addheaders = [("User-Agent", _UA)]
             with opener.open(url, timeout=18) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except Exception as e:

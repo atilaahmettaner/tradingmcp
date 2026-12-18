@@ -22,6 +22,13 @@ Proxy-list mode (Webshare free / datacenter plans):
     by Webshare over time, so the list is never hardcoded. Each request uses a
     random proxy that Webshare currently marks as valid.
 
+Proxy mode (PROXY_MODE):
+    always   (default) every proxied request goes through the proxy.
+    fallback requests go direct first; a 429 (rate limited) response is
+             retried once through the proxy. Saves proxy bandwidth (free
+             plans have a monthly cap) while keeping rate limits covered.
+    In both modes a 429 is retried once through a (fresh, random) proxy.
+
 Usage:
     from tradingmcp.core.services.proxy_manager import get_proxy, build_opener_with_proxy
 
@@ -37,8 +44,11 @@ import sys
 import threading
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 from typing import Optional
+
+import httpx
 
 # Try loading .env file if python-dotenv is available
 try:
@@ -181,6 +191,22 @@ class _ProxyPool:
 _POOL = _ProxyPool()
 
 
+_RATE_LIMITED = 429
+_PROXY_MODES = ("always", "fallback")
+
+
+def proxy_mode() -> str:
+    """``always`` (default) or ``fallback`` — see the module docstring."""
+    raw = os.environ.get("PROXY_MODE", "").strip().lower()
+    if not raw:
+        return "always"
+    if raw not in _PROXY_MODES:
+        print(f"[tradingmcp] ignoring unknown PROXY_MODE={raw!r}, using 'always'",
+              file=sys.stderr)
+        return "always"
+    return raw
+
+
 def _list_mode(c: dict) -> bool:
     return c["enabled"] and bool(c["api_key"])
 
@@ -214,6 +240,13 @@ def get_proxy_url() -> Optional[str]:
     return f"http://{user}:{pwd}@{c['host']}:{c['port']}"
 
 
+def _primary_proxy_url() -> Optional[str]:
+    """Proxy for a request's FIRST attempt: none in fallback mode."""
+    if proxy_mode() == "fallback":
+        return None
+    return get_proxy_url()
+
+
 def get_proxy() -> Optional[dict]:
     """Return proxy dict for the `requests` library. Returns None if not configured."""
     url = get_proxy_url()
@@ -225,34 +258,94 @@ def get_proxy() -> Optional[dict]:
 def get_httpx_proxy() -> Optional[str]:
     """Return a single proxy URL string for ``httpx.AsyncClient(proxy=...)``.
 
-    Returns None if not configured. httpx (0.27+) accepts a single ``proxy``
-    arg that applies to both http and https, which matches how this repo
-    has always treated the Webshare proxy.
+    Returns None if not configured, and in fallback mode (the first attempt
+    goes direct; see :func:`aget_with_rate_limit_fallback`). httpx (0.27+)
+    accepts a single ``proxy`` arg that applies to both http and https, which
+    matches how this repo has always treated the Webshare proxy.
     """
-    return get_proxy_url()
+    return _primary_proxy_url()
+
+
+def _opener(proxy_url: Optional[str], user_agent: str) -> urllib.request.OpenerDirector:
+    if proxy_url:
+        # urllib's ProxyHandler sends Proxy-Authorization from the credentials
+        # embedded in the proxy URL (it unquotes them), so no separate auth
+        # handler is needed — and list-mode proxies each have their own host.
+        handler = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+        opener = urllib.request.build_opener(handler)
+    else:
+        opener = urllib.request.build_opener()
+    opener.addheaders = [("User-Agent", user_agent)]
+    return opener
 
 
 def build_opener_with_proxy(
     user_agent: str = "tradingmcp/1.0.0",
 ) -> urllib.request.OpenerDirector:
     """
-    Build a urllib OpenerDirector with proxy if configured, plain opener otherwise.
+    Build a urllib OpenerDirector for a request's first attempt: with a proxy
+    if configured (and PROXY_MODE is not ``fallback``), plain otherwise.
     Services degrade gracefully when no proxy is set — no crashes.
     """
-    opener = urllib.request.build_opener()
-    opener.addheaders = [("User-Agent", user_agent)]
+    return _opener(_primary_proxy_url(), user_agent)
 
+
+def build_proxy_opener(
+    user_agent: str = "tradingmcp/1.0.0",
+) -> Optional[urllib.request.OpenerDirector]:
+    """An opener that always goes through a proxy, or None if none is available.
+
+    For callers that already tried a direct connection and now fall back.
+    """
     proxy_url = get_proxy_url()
-    if not proxy_url:
-        return opener
+    return _opener(proxy_url, user_agent) if proxy_url else None
 
-    # urllib's ProxyHandler sends Proxy-Authorization from the credentials
-    # embedded in the proxy URL (it unquotes them), so no separate auth
-    # handler is needed — and list-mode proxies each have their own host.
-    proxy_handler = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
-    opener = urllib.request.build_opener(proxy_handler)
-    opener.addheaders = [("User-Agent", user_agent)]
-    return opener
+
+def open_with_rate_limit_fallback(
+    req: urllib.request.Request,
+    timeout: float,
+    user_agent: str = "tradingmcp/1.0.0",
+):
+    """``opener.open(req)`` that retries a 429 once through a proxy.
+
+    The first attempt follows PROXY_MODE (direct in fallback mode). Any other
+    error, or a 429 with no proxy available, is raised unchanged.
+    """
+    try:
+        return build_opener_with_proxy(user_agent).open(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        if e.code != _RATE_LIMITED:
+            raise
+        retry = build_proxy_opener(user_agent)
+        if retry is None:
+            raise
+        e.close()
+        return retry.open(req, timeout=timeout)
+
+
+async def aget_with_rate_limit_fallback(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    headers: Optional[dict] = None,
+    timeout: float = 12,
+) -> httpx.Response:
+    """``client.get(url)`` that retries a 429 once through a proxy.
+
+    ``client`` is the caller's client for the first attempt (built with
+    :func:`get_httpx_proxy`). The retry uses a short-lived client on a proxy
+    with the same headers and timeout. Without a proxy the 429 is returned.
+    """
+    resp = await client.get(url)
+    if getattr(resp, "status_code", None) != _RATE_LIMITED:
+        return resp
+    import asyncio
+    # The first list download is blocking; keep it off the event loop.
+    proxy_url = await asyncio.to_thread(get_proxy_url)
+    if not proxy_url:
+        return resp
+    async with httpx.AsyncClient(timeout=timeout, headers=headers, proxy=proxy_url) as pc:
+        return await pc.get(url)
 
 
 def check_proxy() -> dict:

@@ -10,7 +10,7 @@ from tradingmcp.core.services import proxy_manager as pm
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     for var in ("WEBSHARE_API_KEY", "PROXY_ENABLED", "PROXY_USERNAME_PREFIX",
-                "PROXY_PASSWORD", "PROXY_LIST_REFRESH_SECONDS"):
+                "PROXY_PASSWORD", "PROXY_LIST_REFRESH_SECONDS", "PROXY_MODE"):
         monkeypatch.delenv(var, raising=False)
     pm._POOL.reset()
     yield

@@ -29,8 +29,9 @@ from typing import Optional
 import httpx
 
 from tradingmcp.core.services.proxy_manager import (
-    build_opener_with_proxy,
+    aget_with_rate_limit_fallback,
     get_httpx_proxy,
+    open_with_rate_limit_fallback,
 )
 
 _TIMEOUT = 12
@@ -158,8 +159,7 @@ def _format_quote(symbol: str, chart_result: dict) -> dict:
 def _fetch_quote(symbol: str) -> dict:
     """Fetch raw Yahoo Finance chart result for a symbol (meta + indicators)."""
     req = urllib.request.Request(_quote_url(symbol), headers={"User-Agent": _UA})
-    opener = build_opener_with_proxy(_UA)
-    with opener.open(req, timeout=_TIMEOUT) as resp:
+    with open_with_rate_limit_fallback(req, _TIMEOUT, _UA) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     return data["chart"]["result"][0]
 
@@ -207,7 +207,9 @@ def get_market_snapshot() -> dict:
 
 
 async def _afetch_quote(client: httpx.AsyncClient, symbol: str) -> dict:
-    resp = await client.get(_quote_url(symbol))
+    resp = await aget_with_rate_limit_fallback(
+        client, _quote_url(symbol), headers={"User-Agent": _UA}, timeout=_TIMEOUT,
+    )
     resp.raise_for_status()
     data = resp.json()
     return data["chart"]["result"][0]

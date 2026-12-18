@@ -31,7 +31,11 @@ from typing import Optional
 
 import httpx
 
-from tradingmcp.core.services.proxy_manager import get_httpx_proxy
+from tradingmcp.core.services.proxy_manager import (
+    aget_with_rate_limit_fallback,
+    get_httpx_proxy,
+    open_with_rate_limit_fallback,
+)
 
 _TIMEOUT = 12
 _UA = "tradingmcp/1.0.0"
@@ -150,7 +154,7 @@ def get_extended_hours_price(symbol: str) -> dict:
         headers={"User-Agent": _UA, "Accept": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
+        with open_with_rate_limit_fallback(req, _TIMEOUT, _UA) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, json.JSONDecodeError) as e:
         return {"symbol": symbol.upper(), "error": f"{type(e).__name__}: {e}"}
@@ -170,7 +174,11 @@ async def get_extended_hours_price_async(symbol: str) -> dict:
             headers={"User-Agent": _UA, "Accept": "application/json"},
             proxy=proxy,
         ) as client:
-            resp = await client.get(_quote_url(symbol))
+            resp = await aget_with_rate_limit_fallback(
+                client, _quote_url(symbol),
+                headers={"User-Agent": _UA, "Accept": "application/json"},
+                timeout=_TIMEOUT,
+            )
             resp.raise_for_status()
             data = resp.json()
     except Exception as e:
