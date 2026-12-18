@@ -113,6 +113,7 @@ class _ProxyPool:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._urls: list[str] = []
+        self._meta: dict[str, dict] = {}   # url -> {"country", "city"}
         self._fetched_at = 0.0      # last successful download (monotonic)
         self._attempted_at = 0.0    # last attempt, successful or not
         self._refreshing = False
@@ -120,12 +121,14 @@ class _ProxyPool:
     def reset(self) -> None:
         with self._lock:
             self._urls = []
+            self._meta = {}
             self._fetched_at = self._attempted_at = 0.0
             self._refreshing = False
 
     @staticmethod
-    def _download(api_key: str) -> list[str]:
-        urls: list[str] = []
+    def _download(api_key: str) -> list[dict]:
+        """Valid proxies as ``{"url", "country", "city"}`` dicts."""
+        entries: list[dict] = []
         next_url: Optional[str] = _WEBSHARE_LIST_URL
         while next_url:
             req = urllib.request.Request(
@@ -144,18 +147,25 @@ class _ProxyPool:
                     continue
                 user = urllib.parse.quote(str(p.get("username", "")), safe="")
                 pwd = urllib.parse.quote(str(p.get("password", "")), safe="")
-                urls.append(f"http://{user}:{pwd}@{addr}:{port}")
+                entries.append({
+                    "url": f"http://{user}:{pwd}@{addr}:{port}",
+                    "country": p.get("country_code"),
+                    "city": p.get("city_name"),
+                })
             next_url = data.get("next")
-        return urls
+        return entries
 
     def _refresh(self, api_key: str) -> None:
         try:
-            urls = self._download(api_key)
+            entries = self._download(api_key)
             with self._lock:
-                if urls:
-                    self._urls = urls
+                if entries:
+                    self._urls = [e["url"] for e in entries]
+                    self._meta = {e["url"]: {"country": e.get("country"),
+                                             "city": e.get("city")}
+                                  for e in entries}
                     self._fetched_at = time.monotonic()
-            print(f"[tradingmcp] webshare: loaded {len(urls)} valid proxies",
+            print(f"[tradingmcp] webshare: loaded {len(entries)} valid proxies",
                   file=sys.stderr, flush=True)
         except Exception as e:  # keep serving the old list
             print(f"[tradingmcp] webshare: proxy list refresh failed: "
@@ -182,6 +192,11 @@ class _ProxyPool:
                 self._refresh(api_key)
         with self._lock:
             return random.choice(self._urls) if self._urls else None
+
+    def describe(self, url: str) -> dict:
+        """Webshare's location data for a proxy from the list ({} if unknown)."""
+        with self._lock:
+            return dict(self._meta.get(url, {}))
 
     def size(self) -> int:
         with self._lock:
@@ -348,10 +363,19 @@ async def aget_with_rate_limit_fallback(
         return await pc.get(url)
 
 
-def check_proxy() -> dict:
-    """Test proxy connectivity. Returns current exit IP, country, city."""
-    import json
+_IP_ECHO_URL = "https://api.ipify.org?format=json"
+_GEO_URL = "https://ipinfo.io/{ip}/json"
 
+
+def check_proxy() -> dict:
+    """Test proxy connectivity. Returns the exit IP and, when known, country/city.
+
+    The exit IP comes from ipify through the proxy. Location comes from the
+    Webshare list in proxy-list mode; otherwise ipinfo.io is asked about that
+    IP directly (best effort). ipinfo is not called THROUGH the proxy: it
+    rate-limits shared datacenter proxy IPs (HTTP 429), which used to make the
+    whole check report a working proxy as broken.
+    """
     status: dict = {
         "configured": is_proxy_configured(),
         "ok": False,
@@ -370,15 +394,22 @@ def check_proxy() -> dict:
         proxy_url = get_proxy_url()
         if not proxy_url:
             raise RuntimeError("no proxy available (Webshare proxy list is empty)")
-        handler = urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
-        opener  = urllib.request.build_opener(handler)
-        opener.addheaders = [("User-Agent", "tradingmcp/1.0.0")]
-        req = urllib.request.Request("https://ipinfo.io/json")
-        with opener.open(req, timeout=12) as resp:
-            data = json.loads(resp.read())
-        status.update(ip=data.get("ip"), country=data.get("country"),
-                      city=data.get("city"), ok=True)
+        with _opener(proxy_url, "tradingmcp/1.0.0").open(_IP_ECHO_URL, timeout=12) as resp:
+            status["ip"] = json.loads(resp.read()).get("ip")
+        status["ok"] = bool(status["ip"])
     except Exception as e:
         status["error"] = str(e)
+        return status
 
+    geo = _POOL.describe(proxy_url)
+    if not geo.get("country"):
+        try:
+            with _opener(None, "tradingmcp/1.0.0").open(
+                _GEO_URL.format(ip=status["ip"]), timeout=8
+            ) as resp:
+                data = json.loads(resp.read())
+            geo = {"country": data.get("country"), "city": data.get("city")}
+        except Exception:
+            geo = {}  # location is optional; the proxy itself works
+    status.update(country=geo.get("country"), city=geo.get("city"))
     return status

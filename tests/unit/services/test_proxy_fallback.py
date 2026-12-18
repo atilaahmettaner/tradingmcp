@@ -23,7 +23,7 @@ def _clean(monkeypatch):
 @pytest.fixture
 def with_proxy(monkeypatch):
     monkeypatch.setenv("WEBSHARE_API_KEY", "k")
-    monkeypatch.setattr(pm._ProxyPool, "_download", staticmethod(lambda k: [PROXY]))
+    monkeypatch.setattr(pm._ProxyPool, "_download", staticmethod(lambda k: [{"url": PROXY}]))
 
 
 def _proxy_of(opener):

@@ -26,7 +26,7 @@ def _stub(monkeypatch, lists):
         item = lists[min(len(calls), len(lists)) - 1]
         if isinstance(item, Exception):
             raise item
-        return list(item)
+        return [{"url": u, "country": None, "city": None} for u in item]
 
     monkeypatch.setattr(pm._ProxyPool, "_download", staticmethod(fake))
     return calls
@@ -90,9 +90,9 @@ def test_stale_list_refreshes_in_background_and_keeps_serving(monkeypatch):
     def fake(api_key):
         calls.append(api_key)
         if len(calls) == 1:
-            return ["http://u:p@1.1.1.1:1"]
+            return [{"url": "http://u:p@1.1.1.1:1"}]
         release.wait(5)
-        return ["http://u:p@9.9.9.9:9"]
+        return [{"url": "http://u:p@9.9.9.9:9"}]
 
     monkeypatch.setattr(pm._ProxyPool, "_download", staticmethod(fake))
     assert pm.get_proxy_url() == "http://u:p@1.1.1.1:1"
@@ -127,7 +127,7 @@ def test_download_parses_and_filters(monkeypatch):
             "next": "https://proxy.webshare.io/page2",
             "results": [
                 {"username": "us er", "password": "p@ss", "proxy_address": "1.1.1.1",
-                 "port": 6000, "valid": True},
+                 "port": 6000, "valid": True, "country_code": "GB", "city_name": "London"},
                 {"username": "u", "password": "p", "proxy_address": "2.2.2.2",
                  "port": 6001, "valid": False},
             ],
@@ -152,8 +152,10 @@ def test_download_parses_and_filters(monkeypatch):
             return _Resp(pages[req.full_url])
 
     monkeypatch.setattr(pm.urllib.request, "build_opener", lambda *a: _Opener())
-    urls = pm._ProxyPool._download("secret")
-    assert urls == ["http://us%20er:p%40ss@1.1.1.1:6000", "http://u:p@3.3.3.3:6002"]
+    entries = pm._ProxyPool._download("secret")
+    assert [e["url"] for e in entries] == [
+        "http://us%20er:p%40ss@1.1.1.1:6000", "http://u:p@3.3.3.3:6002"]
+    assert entries[0]["country"] == "GB" and entries[0]["city"] == "London"
     assert seen_auth == ["Token secret", "Token secret"]
 
 
@@ -165,3 +167,62 @@ def test_opener_uses_list_proxy_with_embedded_credentials(monkeypatch):
                 if isinstance(h, pm.urllib.request.ProxyHandler) and h.proxies]
     assert handlers and handlers[0].proxies["https"] == "http://u:p@1.1.1.1:1"
     assert ("User-Agent", "ua") in opener.addheaders
+
+
+# ── check_proxy ──────────────────────────────────────────────────────────────
+
+class _FakeResp:
+    def __init__(self, body): self.body = body
+    def read(self): return pm.json.dumps(self.body).encode()
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+
+def _fake_openers(monkeypatch, routes, log):
+    """routes: url-prefix -> body dict or Exception; log records (proxy, url)."""
+    def fake_opener(proxy_url, ua):
+        class _O:
+            def open(self, url, timeout=None):
+                log.append((proxy_url, url))
+                for prefix, body in routes.items():
+                    if url.startswith(prefix):
+                        if isinstance(body, Exception):
+                            raise body
+                        return _FakeResp(body)
+                raise AssertionError(url)
+        return _O()
+    monkeypatch.setattr(pm, "_opener", fake_opener)
+
+
+def test_check_proxy_list_mode_uses_ipify_and_webshare_location(monkeypatch):
+    monkeypatch.setenv("WEBSHARE_API_KEY", "k")
+    monkeypatch.setattr(pm._ProxyPool, "_download", staticmethod(
+        lambda k: [{"url": "http://u:p@1.1.1.1:1", "country": "DE", "city": "Frankfurt"}]))
+    log = []
+    _fake_openers(monkeypatch, {"https://api.ipify.org": {"ip": "1.1.1.1"}}, log)
+    st = pm.check_proxy()
+    assert st["ok"] and st["ip"] == "1.1.1.1"
+    assert (st["country"], st["city"]) == ("DE", "Frankfurt")
+    assert log == [("http://u:p@1.1.1.1:1", pm._IP_ECHO_URL)]  # no ipinfo call
+
+
+def test_check_proxy_geo_lookup_is_direct_and_optional(monkeypatch):
+    monkeypatch.setenv("PROXY_USERNAME_PREFIX", "res")
+    monkeypatch.setenv("PROXY_PASSWORD", "x")
+    log = []
+    _fake_openers(monkeypatch, {
+        "https://api.ipify.org": {"ip": "5.5.5.5"},
+        "https://ipinfo.io/": RuntimeError("HTTP Error 429: Too Many Requests"),
+    }, log)
+    st = pm.check_proxy()
+    assert st["ok"] and st["ip"] == "5.5.5.5" and st["error"] is None
+    assert st["country"] is None
+    assert log[1] == (None, "https://ipinfo.io/5.5.5.5/json")  # not via the proxy
+
+
+def test_check_proxy_reports_proxy_failure(monkeypatch):
+    monkeypatch.setenv("PROXY_USERNAME_PREFIX", "res")
+    monkeypatch.setenv("PROXY_PASSWORD", "x")
+    _fake_openers(monkeypatch, {"https://api.ipify.org": RuntimeError("tunnel failed")}, [])
+    st = pm.check_proxy()
+    assert not st["ok"] and "tunnel failed" in st["error"]
