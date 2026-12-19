@@ -19,7 +19,7 @@ def _tools():
 def test_every_tool_is_async_after_offload():
     still_sync = [t.name for t in _tools() if not t.is_async or not inspect.iscoroutinefunction(t.fn)]
     assert still_sync == [], f"tools still blocking the event loop: {still_sync}"
-    assert server._OFFLOADED_TOOL_COUNT >= 10  # the sync tools at import time
+    assert server._OFFLOADED_TOOL_COUNT >= 9  # the sync tools at import time
 
 
 def test_wrapped_tool_forwards_keyword_arguments_and_returns_the_result(monkeypatch):

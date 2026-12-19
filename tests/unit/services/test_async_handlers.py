@@ -21,13 +21,13 @@ import pytest
 
 from tradingmcp import server
 
-
 # Any regression that flips one of these back to a bare ``def`` should fail
 # this immediately.
 ASYNC_HANDLERS = [
     "financial_news",
     "yahoo_price",
     "stock_extended_hours",
+    "market_snapshot",
 ]
 
 
@@ -253,3 +253,34 @@ async def test_get_extended_hours_price_async(monkeypatch):
     assert result["pre_market"] is not None
     assert result["post_market"] is not None
     assert result["regular"]["price"] == 150.0
+
+
+# ---------------------------------------------------------------------------
+# market_snapshot — parallel fan-out
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_market_snapshot_fetches_symbols_concurrently(monkeypatch):
+    """All 14 symbols must be in flight at once, not fetched one by one."""
+    import asyncio as _asyncio
+
+    import tradingmcp.core.services.yahoo_finance_service as yf
+
+    in_flight = peak = 0
+
+    async def fake_afetch(client, sym):
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await _asyncio.sleep(0.01)
+        in_flight -= 1
+        return {"meta": {"regularMarketPrice": 1.0, "symbol": sym, "currency": "USD",
+                         "regularMarketTime": 1_700_000_000},
+                "timestamp": [1_700_000_000 - 86_400, 1_700_000_000],
+                "indicators": {"quote": [{"close": [1.0, 1.0]}]}}
+
+    monkeypatch.setattr(yf, "_afetch_quote", fake_afetch)
+    result = await server.market_snapshot()
+    assert peak == 14
+    assert {"indices", "crypto", "fx", "etfs", "timestamp"} <= set(result)
+    assert len(result["indices"]) == 4

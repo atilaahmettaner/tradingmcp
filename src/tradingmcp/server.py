@@ -30,7 +30,7 @@ from tradingmcp.core.services.smart_money_service import (
 from tradingmcp.core.services.yahoo_finance_service import (
     get_price,
     get_price_async,
-    get_market_snapshot,
+    get_market_snapshot_async,
 )
 from tradingmcp.core.services.bitcoin_market_service import get_bitcoin_market_pulse
 from tradingmcp.core.services.extended_hours_service import (
@@ -279,11 +279,13 @@ async def yahoo_price(symbol: str) -> dict:
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Global Market Snapshot", readOnlyHint=True, destructiveHint=False, openWorldHint=True))
-def market_snapshot() -> dict:
+async def market_snapshot() -> dict:
     """Global market overview: major indices, top crypto, FX rates, and key ETFs.
     Powered by Yahoo Finance.
     """
-    return get_market_snapshot()
+    # Async version fetches all 14 symbols in parallel (~0.5 s instead of
+    # ~3.5 s for the sequential sync one).
+    return await get_market_snapshot_async()
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Bitcoin Market Pulse", readOnlyHint=True, destructiveHint=False, openWorldHint=True))
