@@ -24,7 +24,22 @@ import time
 from collections import OrderedDict
 from typing import Any, Optional
 
-_MAX_ENTRIES = 512
+
+def _max_entries() -> int:
+    """Entry cap, YAHOO_CACHE_MAX_ENTRIES (default 2048, minimum 16).
+
+    A year of daily candles is ~15 KB, so 2048 entries stay around 30 MB.
+    The cap must exceed the largest batch scanned in one go: with fewer
+    entries than symbols, an in-order scan evicts each entry just before the
+    next scan needs it and never hits.
+    """
+    try:
+        return max(16, int(os.environ.get("YAHOO_CACHE_MAX_ENTRIES", "2048")))
+    except ValueError:
+        return 2048
+
+
+_MAX_ENTRIES = _max_entries()
 
 _DEFAULTS = {
     "quote": ("YAHOO_QUOTE_CACHE_SECONDS", 30),

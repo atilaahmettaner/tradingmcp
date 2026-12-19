@@ -138,3 +138,15 @@ def test_history_is_cached(monkeypatch):
     c1[0]["close"] = -1  # caller mutation must not reach the cache
     c2 = bt._fetch_ohlcv("X", "1y")
     assert len(calls) == 1 and c2[0]["close"] != -1
+
+
+def test_entry_cap_from_env(monkeypatch):
+    from tradingmcp.core.utils import http_cache
+    monkeypatch.setenv("YAHOO_CACHE_MAX_ENTRIES", "4")
+    assert http_cache._max_entries() == 16          # floor
+    monkeypatch.setenv("YAHOO_CACHE_MAX_ENTRIES", "5000")
+    assert http_cache._max_entries() == 5000
+    monkeypatch.setenv("YAHOO_CACHE_MAX_ENTRIES", "x")
+    assert http_cache._max_entries() == 2048
+    monkeypatch.delenv("YAHOO_CACHE_MAX_ENTRIES")
+    assert http_cache._max_entries() >= 600         # a BIST TUM scan fits
