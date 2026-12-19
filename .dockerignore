@@ -41,3 +41,9 @@ tests/
 *.md
 !README.md
 LICENSE
+
+# Secrets: .env is read at runtime (compose env_file / docker run --env-file),
+# never baked into the image. COPY . . would otherwise ship API keys inside
+# every locally built image.
+.env
+.env.*
