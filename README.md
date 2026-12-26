@@ -340,6 +340,22 @@ compare all strategies for BTC-USD
 | `compare_strategies` | Run all 9 strategies on the same symbol and rank by performance. |
 | `walk_forward_backtest_strategy` | Train/test split walk-forward validation with overfitting verdict (ROBUST / MODERATE / WEAK / OVERFITTED). |
 
+**Daily perpetual futures on a local server**
+
+To study a specific venue's perpetual contract, set `SOSO_API_KEY` in your local
+server environment using a [SoSoValue Develop](https://sosovalue.com/developer)
+account. Keep the key out of prompts. For example, ask
+“Compare strategies on `sosovalue:BTC-USDT-PERP.BINANCE` for 1y at 1d.”
+The same symbol works with all three backtest tools. Unprefixed symbols
+such as `BTC-USD` continue to use Yahoo Finance.
+
+The [listing candles endpoint](https://sosovalue.com/developer/docs/reference/v3-listing-candles)
+supplies trade prices through yesterday UTC, including weekends. Periods
+`1mo`, `3mo`, `6mo`, `1y` and `2y` request 30, 90, 180, 365 and 730 days.
+Incomplete or provisional data stops the run. Check plan coverage and
+publication time if a date is missing. Sharpe uses 365 daily bars per year
+by default. These price simulations exclude funding, leverage and liquidation.
+
 **9 Strategies to Test:**
 - `rsi` — RSI oversold/overbought mean reversion
 - `bollinger` — Bollinger Band mean reversion
