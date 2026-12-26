@@ -25,6 +25,7 @@ from tradingmcp.core.services.indicators_calc import (
     calc_rsi, calc_bollinger, calc_macd, calc_ema, calc_sma, calc_atr,
     calc_supertrend, calc_donchian,
 )
+from tradingmcp.core.services.sosovalue_service import fetch_perpetual_daily
 
 _UA       = "tradingmcp/1.0.0 backtest-bot"
 _YF_BASE  = "https://query1.finance.yahoo.com/v8/finance/chart"
@@ -58,6 +59,20 @@ _SMA200_MIN_BARS  = 220
 
 
 # ─── Data Fetching ────────────────────────────────────────────────────────────
+
+def _backtest_history(
+    symbol: str, period: str, interval: str, periods_per_year: int | None
+) -> tuple[list[dict], int | None, dict[str, str]]:
+    """Keep market calendar and attribution with the selected price series."""
+    prefix, separator, listing = symbol.strip().upper().partition(":")
+    if separator and prefix == "SOSOVALUE":
+        candles = fetch_perpetual_daily(listing, period, interval)
+        return candles, 365 if periods_per_year is None else periods_per_year, {
+            "data_source": "SoSoValue (https://sosovalue.com/developer)",
+            "price_basis": "Perpetual trade prices. Excludes funding, leverage and liquidation.",
+        }
+    return _fetch_ohlcv(symbol, period, interval), periods_per_year, {}
+
 
 def _fetch_ohlcv(symbol: str, period: str, interval: str = "1d") -> list[dict]:
     url = f"{_YF_BASE}/{symbol}?interval={interval}&range={period}&includeAdjustedClose=true"
@@ -627,7 +642,7 @@ def run_backtest(
         return {"error": num_err}
 
     try:
-        candles = _fetch_ohlcv(symbol, period, interval)
+        candles, periods_per_year, source = _backtest_history(symbol, period, interval, periods_per_year)
     except Exception as e:
         return {"error": f"Failed to fetch data for '{symbol}': {e}"}
 
@@ -663,7 +678,7 @@ def run_backtest(
         "buy_and_hold_return_pct": bnh,
         "vs_buy_and_hold_pct":     round(metrics["total_return_pct"] - bnh, 2),
         "recent_trades":           trades[-5:],
-        "data_source":             "Yahoo Finance",
+        **(source or {"data_source": "Yahoo Finance"}),
         "disclaimer":              "Past performance does not guarantee future results. For educational use only.",
         "timestamp":               datetime.now(timezone.utc).isoformat(),
     }
@@ -702,7 +717,7 @@ def compare_strategies(
         return {"error": num_err}
 
     try:
-        candles = _fetch_ohlcv(symbol, period, interval)
+        candles, periods_per_year, source = _backtest_history(symbol, period, interval, periods_per_year)
     except Exception as e:
         return {"error": f"Failed to fetch data for '{symbol}': {e}"}
 
@@ -767,6 +782,7 @@ def compare_strategies(
         "buy_and_hold_return_pct": bnh,
         "winner":                  traded[0]["strategy"] if traded else None,
         "ranking":                 results,
+        **source,
         "warnings":                warnings,
         "disclaimer":              "Past performance does not guarantee future results.",
         "timestamp":               datetime.now(timezone.utc).isoformat(),
@@ -849,7 +865,7 @@ def walk_forward_backtest(
         return {"error": num_err}
 
     try:
-        candles = _fetch_ohlcv(symbol, period, interval)
+        candles, periods_per_year, source = _backtest_history(symbol, period, interval, periods_per_year)
     except Exception as e:
         return {"error": f"Failed to fetch data for '{symbol}': {e}"}
 
@@ -986,7 +1002,7 @@ def walk_forward_backtest(
         "initial_capital":         round(initial_capital, 2),
         "commission_pct":          commission_pct,
         "slippage_pct":            slippage_pct,
-        "data_source":             "Yahoo Finance",
+        **(source or {"data_source": "Yahoo Finance"}),
         "disclaimer":              "Past performance does not guarantee future results. For educational use only.",
         "timestamp":               datetime.now(timezone.utc).isoformat(),
     }

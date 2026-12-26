@@ -184,7 +184,8 @@ def backtest_strategy(
     """Backtest a trading strategy on historical data with institutional-grade metrics.
 
     Args:
-        symbol: Yahoo Finance symbol (AAPL, BTC-USD, THYAO.IS, ^GSPC)
+        symbol: Yahoo Finance symbol (AAPL, BTC-USD, THYAO.IS, ^GSPC) or daily
+            perpetual trade prices (sosovalue:BTC-USDT-PERP.BINANCE, local SOSO_API_KEY).
         strategy: rsi | bollinger | macd | ema_cross | supertrend | donchian
                   | rsi_pullback | keltner_breakout | triple_ema
                   (rsi_pullback and triple_ema need period >= '1y' for SMA200 warmup)
@@ -213,7 +214,8 @@ def compare_strategies(
     """Run all 9 strategies (RSI, Bollinger, MACD, EMA Cross, Supertrend, Donchian, RSI Pullback, Keltner Breakout, Triple EMA) and return a ranked leaderboard.
 
     Args:
-        symbol: Yahoo Finance symbol (AAPL, BTC-USD, SPY…)
+        symbol: Yahoo Finance symbol (AAPL, BTC-USD, SPY…) or daily perpetual
+            trade prices (sosovalue:BTC-USDT-PERP.BINANCE, local SOSO_API_KEY).
         period: '1mo', '3mo', '6mo', '1y', '2y'
                 (period >= '1y' recommended so rsi_pullback and triple_ema can
                  complete SMA200 warmup; otherwise they contribute zero trades)
@@ -238,7 +240,8 @@ def walk_forward_backtest_strategy(
     """Walk-forward backtest to detect overfitting — validates strategy on unseen data.
 
     Args:
-        symbol: Yahoo Finance symbol (AAPL, BTC-USD, SPY…)
+        symbol: Yahoo Finance symbol (AAPL, BTC-USD, SPY…) or daily perpetual
+            trade prices (sosovalue:BTC-USDT-PERP.BINANCE, local SOSO_API_KEY).
         strategy: rsi | bollinger | macd | ema_cross | supertrend | donchian
                   | keltner_breakout
                   (rsi_pullback and triple_ema not supported here — SMA200 warmup
